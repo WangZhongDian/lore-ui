@@ -10,7 +10,7 @@ pub mod sidebar;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::theme::{Theme, ThemeMode};
@@ -185,8 +185,20 @@ pub struct LoreApp {
     pub active_tab: MainTab,
     pub refreshing: bool,
     pub refresh_pending: bool,
+    pub refresh_pending_scheduled: bool,
     pub refresh_pending_scan: bool,
     pub refresh_generation: u64,
+    pub remote_refreshing: bool,
+    pub remote_generation: u64,
+    pub last_remote_refresh_at: Option<Instant>,
+    pub last_branches_refresh_at: Option<Instant>,
+    pub branch_refreshing: bool,
+    pub repo_watcher: Option<crate::watch::RepoWatcher>,
+    pub last_fs_event_at: Option<Instant>,
+    pub first_fs_event_at: Option<Instant>,
+    pub last_local_refresh_at: Option<Instant>,
+    pub last_periodic_local_at: Option<Instant>,
+    pub status_poll_hint: bool,
     pub busy: bool,
     pub cancel_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub busy_label: String,
@@ -306,8 +318,20 @@ impl LoreApp {
             active_tab: MainTab::Changes,
             refreshing: false,
             refresh_pending: false,
+            refresh_pending_scheduled: false,
             refresh_pending_scan: false,
             refresh_generation: 0,
+            remote_refreshing: false,
+            remote_generation: 0,
+            last_remote_refresh_at: None,
+            last_branches_refresh_at: None,
+            branch_refreshing: false,
+            repo_watcher: None,
+            last_fs_event_at: None,
+            first_fs_event_at: None,
+            last_local_refresh_at: None,
+            last_periodic_local_at: None,
+            status_poll_hint: false,
             busy: false,
             cancel_flag: None,
             busy_label: String::new(),
@@ -367,6 +391,7 @@ impl LoreApp {
 
         app.push_log(format!("Lore Desktop 已启动，CLI: {}", app.settings.lore_binary));
         app.check_cli_version(cx);
+        app.sync_repo_watcher(cx);
         app.refresh_status(cx, true);
         app.schedule_auto_refresh(cx);
         app
@@ -472,6 +497,16 @@ impl LoreApp {
             self.diff_patch.clear();
             self.current_branch_name = None;
             self.show_branch_dropdown = false;
+            self.last_remote_refresh_at = None;
+            self.last_local_refresh_at = None;
+            self.last_periodic_local_at = None;
+            self.last_branches_refresh_at = None;
+            self.last_fs_event_at = None;
+            self.refresh_generation += 1;
+            self.refreshing = false;
+            self.refresh_pending = false;
+            self.status_poll_hint = false;
+            self.sync_repo_watcher(cx);
         }
         self.refresh_status(cx, true);
         self.refresh_history(cx);
@@ -488,6 +523,10 @@ impl LoreApp {
             self.repo_info = None;
             self.diff_patch.clear();
             self.selected_diff_target = None;
+            self.last_remote_refresh_at = None;
+            self.last_local_refresh_at = None;
+            self.last_periodic_local_at = None;
+            self.sync_repo_watcher(cx);
             if self.selected_repo.is_some() {
                 self.refresh_status(cx, true);
                 self.refresh_history(cx);
@@ -644,9 +683,14 @@ impl LoreApp {
     // Status, History, Diff loading
     // -----------------------------------------------------------------------
 
+    /// Refresh local working-tree status using `status --scan --offline --no-block` (never touches the
+    /// remote network). Also kicks throttled background checks for remote revision counters and
+    /// branch list so callers get a complete picture without blocking file updates on the network.
     pub fn refresh_status(&mut self, cx: &mut Context<Self>, scan: bool) {
         let Some(path) = self.selected_repo_path() else { return };
-        if self.refreshing {
+        self.refresh_remote_status(cx, false);
+        self.refresh_branches_throttled(cx, false);
+        if self.refreshing || self.busy {
             self.refresh_pending = true;
             self.refresh_pending_scan |= scan;
             return;
@@ -656,6 +700,7 @@ impl LoreApp {
         self.refresh_generation += 1;
         let cur_gen = self.refresh_generation;
         self.refreshing = true;
+        self.last_local_refresh_at = Some(Instant::now());
         let path_clone = path.clone();
         cx.spawn(async move |this, cx| {
             let backend_holder = this.update(cx, |app, _| app.backend.clone()).ok();
@@ -665,59 +710,59 @@ impl LoreApp {
                 .background_executor()
                 .spawn({
                     let path = path_clone.clone();
-                    async move { lore::query_repo_status(&b_status, &path, scan) }
+                    async move { lore::query_local_status(&b_status, &path, scan) }
                 })
                 .await;
 
-            let b_info = backend.clone();
-            let p_info = path_clone.clone();
-            let need_meta = this.update(cx, |app, _| app.repo_info.is_none() || app.branches.is_empty()).unwrap_or(true);
-            let (info_res, branches) = if need_meta {
-                cx.background_executor()
-                    .spawn(async move {
-                        let info = if need_meta {
-                            Some(lore::query_repo_info(&b_info, &p_info))
-                        } else {
-                            None
-                        };
-                        let branches = lore::query_branches(&b_info, &p_info, false);
-                        (info, branches)
-                    })
-                    .await
+            let need_meta = this
+                .update(cx, |app, _| app.selected_repo_path() == Some(path_clone.clone()) && app.repo_info.is_none())
+                .unwrap_or(false);
+            let info_res = if need_meta {
+                let b_info = backend.clone();
+                let p_info = path_clone.clone();
+                Some(
+                    cx.background_executor()
+                        .spawn(async move { lore::query_repo_info(&b_info, &p_info) })
+                        .await,
+                )
             } else {
-                (None, Vec::new())
+                None
             };
 
-            let mut rerun_refresh = false;
             let _ = this.update(cx, |app, cx| {
-                app.refreshing = false;
-                if app.refresh_pending {
-                    rerun_refresh = true;
-                    app.refresh_pending = false;
-                }
-                if cur_gen != app.refresh_generation {
+                // Stale response (repo switched or a newer refresh already started): never touch state.
+                if cur_gen != app.refresh_generation || app.selected_repo_path() != Some(path_clone.clone()) {
                     return;
                 }
-                if let Some(st) = lore::parse_status_output(&out) {
-                    let summary = format!(
-                        "{} · {}",
-                        st.branch_name,
-                        if st.staged.len() + st.unstaged.len() == 0 {
-                            "干净".to_string()
-                        } else {
-                            format!("{} 项变更", st.staged.len() + st.unstaged.len())
-                        }
-                    );
-                    app.repo_summaries.insert(path_clone.to_string_lossy().to_string(), summary);
-                    app.current_branch_name = Some(st.branch_name.clone());
-                    app.status = Some(st);
+                app.refreshing = false;
+
+                if lore::is_transient_status_skip(&out) {
+                    // Another lore process (e.g. external CLI) holds the lock; retry shortly.
+                    app.status_poll_hint = true;
+                    return;
+                }
+
+                if let Some(mut st) = lore::parse_status_output(&out) {
+                    if let Some(prev) = &app.status {
+                        // Offline status reports zeroed remote counters; preserve the latest values
+                        // from the last online remote status check.
+                        st.revision_remote_number = prev.revision_remote_number;
+                        st.local_ahead = prev.local_ahead;
+                        st.remote_ahead = prev.remote_ahead;
+                        st.remote_available = prev.remote_available;
+                        st.remote_authorized = prev.remote_authorized;
+                        st.remote_branch_exist = prev.remote_branch_exist;
+                    }
+                    app.apply_repo_status(path_clone.clone(), st, cx);
                 } else if !out.success {
                     let msg = out.summary("状态读取失败");
-                    if !msg.contains("No remote") {
+                    if !msg.contains("No remote") && !msg.contains("--offline") {
                         app.push_log(format!("status: {msg}"));
                     }
                 }
-                if let Some((info, url)) = info_res {
+
+                if let Some(info_res) = info_res {
+                    let (info, url) = info_res;
                     if let Some(r) = app.repos.iter_mut().find(|r| PathBuf::from(&r.path) == path_clone) {
                         r.name = info.name.clone();
                         r.remote_url = url;
@@ -725,11 +770,75 @@ impl LoreApp {
                     app.repo_info = Some(info);
                     app.persist();
                 }
-                if !branches.is_empty() {
-                    app.branches = branches;
-                }
+
                 cx.notify();
-                if rerun_refresh {
+                app.schedule_pending_local_refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_repo_status(&mut self, repo_path: PathBuf, st: RepoStatus, cx: &mut Context<Self>) {
+        let prev_branch = self
+            .status
+            .as_ref()
+            .map(|s| s.branch_name.clone())
+            .or_else(|| self.current_branch_name.clone());
+        let prev_rev = self.status.as_ref().map(|s| s.revision.clone());
+        let summary = format!(
+            "{} · {}",
+            st.branch_name,
+            if st.staged.len() + st.unstaged.len() == 0 {
+                "干净".to_string()
+            } else {
+                format!("{} 项变更", st.staged.len() + st.unstaged.len())
+            }
+        );
+        self.repo_summaries.insert(repo_path.to_string_lossy().to_string(), summary);
+        self.current_branch_name = Some(st.branch_name.clone());
+
+        let branch_changed = prev_branch.as_deref().is_some_and(|b| b != st.branch_name);
+        let rev_changed = prev_rev.as_deref().is_some_and(|r| r != st.revision);
+
+        let file_sig = |s: &RepoStatus| -> String {
+            let mut parts: Vec<String> = s
+                .staged
+                .iter()
+                .map(|f| format!("S:{}:{}:{}", f.path, f.size, f.action))
+                .chain(s.unstaged.iter().map(|f| format!("U:{}:{}:{}", f.path, f.size, f.action)))
+                .collect();
+            parts.sort();
+            parts.join("|")
+        };
+        let files_changed = self.status.as_ref().map(|prev| file_sig(prev) != file_sig(&st)).unwrap_or(false);
+
+        self.status = Some(st);
+
+        if branch_changed {
+            self.branches.clear();
+            self.last_branches_refresh_at = None;
+            self.refresh_branches_throttled(cx, true);
+            self.refresh_history(cx);
+            self.refresh_remote_status(cx, true);
+        }
+        if branch_changed || rev_changed || files_changed {
+            self.reload_selected_working_diff_silent(cx);
+        }
+    }
+
+    fn schedule_pending_local_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.refresh_pending || self.refresh_pending_scheduled || self.busy {
+            return;
+        }
+        self.refresh_pending_scheduled = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            executor.timer(Duration::from_millis(200)).await;
+            let _ = this.update(cx, |app, cx| {
+                app.refresh_pending_scheduled = false;
+                if app.refresh_pending && !app.busy {
+                    app.refresh_pending = false;
+                    app.refresh_pending_scan = false;
                     app.refresh_status(cx, true);
                 }
             });
@@ -737,17 +846,197 @@ impl LoreApp {
         .detach();
     }
 
-        pub fn schedule_auto_refresh(&self, cx: &mut Context<Self>) {
+    /// Lightweight online query for remote counters and reachability (`status --revision-only`).
+    /// Bounded by a 15s timeout and never blocks local working-tree refreshes.
+    pub fn refresh_remote_status(&mut self, cx: &mut Context<Self>, force: bool) {
+        let Some(path) = self.selected_repo_path() else { return };
+        if self.remote_refreshing || self.busy {
+            return;
+        }
+        if !force && self.last_remote_refresh_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        self.remote_generation += 1;
+        let cur_gen = self.remote_generation;
+        self.remote_refreshing = true;
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let out = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { lore::query_remote_status(&backend, &path) }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if cur_gen != app.remote_generation || app.selected_repo_path() != Some(path.clone()) {
+                    return;
+                }
+                app.remote_refreshing = false;
+                app.last_remote_refresh_at = Some(Instant::now());
+                if lore::is_transient_status_skip(&out) {
+                    return;
+                }
+                if let Some(remote_st) = lore::parse_status_output(&out) {
+                    if let Some(st) = app.status.as_mut() {
+                        if st.branch_name == remote_st.branch_name {
+                            st.revision_remote_number = remote_st.revision_remote_number;
+                            st.local_ahead = remote_st.local_ahead;
+                            st.remote_ahead = remote_st.remote_ahead;
+                            st.remote_available = remote_st.remote_available;
+                            st.remote_authorized = remote_st.remote_authorized;
+                            st.remote_branch_exist = remote_st.remote_branch_exist;
+                            cx.notify();
+                        }
+                    } else {
+                        app.status = Some(remote_st);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_branches_throttled(&mut self, cx: &mut Context<Self>, force: bool) {
+        let Some(path) = self.selected_repo_path() else { return };
+        if self.branch_refreshing {
+            return;
+        }
+        if !force
+            && self
+                .last_branches_refresh_at
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+        {
+            return;
+        }
+        self.branch_refreshing = true;
+        self.last_branches_refresh_at = Some(Instant::now());
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            let branches = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { lore::query_branches(&backend, &path, false) }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.branch_refreshing = false;
+                if app.selected_repo_path() == Some(path) && !branches.is_empty() {
+                    let changed = app.branches.len() != branches.len()
+                        || app
+                            .branches
+                            .iter()
+                            .zip(branches.iter())
+                            .any(|(a, b)| a.name != b.name || a.is_current != b.is_current);
+                    if changed || app.branches.is_empty() {
+                        app.branches = branches;
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Ensure the OS file watcher tracks the currently selected repository (or is dropped when none).
+    /// Dropping the watcher closes all OS handles (important on Windows so directories aren't locked).
+    pub fn sync_repo_watcher(&mut self, cx: &mut Context<Self>) {
+        let target = self.selected_repo_path();
+        if self.repo_watcher.as_ref().map(|w| &w.repo_path) == target.as_ref() {
+            return;
+        }
+        self.repo_watcher = None;
+        self.last_fs_event_at = None;
+        self.first_fs_event_at = None;
+        let Some(root) = target else { return };
+        match crate::watch::RepoWatcher::start(&root) {
+            Ok(w) => {
+                self.repo_watcher = Some(w);
+            }
+            Err(e) => {
+                self.push_log(format!("文件监听启动失败（将依赖定时刷新）: {e}"));
+            }
+        }
+        let _ = cx;
+    }
+
+    /// Drain OS file-watcher events and trigger a local status refresh after a quiet debounce window.
+    fn pump_repo_watcher(&mut self, cx: &mut Context<Self>) {
+        self.sync_repo_watcher(cx);
+        let Some(root) = self.repo_watcher.as_ref().map(|w| w.repo_path.clone()) else { return };
+        let mut saw_change = false;
+        for _ in 0..500 {
+            let Some(ev) = self.repo_watcher.as_ref().and_then(|w| w.try_recv()) else { break };
+            if let Ok(ev) = ev {
+                if crate::watch::event_paths_affect_worktree(&root, &ev) {
+                    saw_change = true;
+                }
+            }
+        }
+        if saw_change {
+            let now = Instant::now();
+            self.last_fs_event_at = Some(now);
+            if self.first_fs_event_at.is_none() {
+                self.first_fs_event_at = Some(now);
+            }
+        }
+        let quiet_due = self.last_fs_event_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(450));
+        let max_wait_due = self.first_fs_event_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(2500));
+        if quiet_due || max_wait_due {
+            self.last_fs_event_at = None;
+            self.first_fs_event_at = None;
+            self.refresh_status(cx, true);
+        }
+    }
+
+    /// Manual refresh button: refreshes local files immediately plus remote counters and branches.
+    pub fn manual_refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_status(cx, true);
+        self.refresh_remote_status(cx, true);
+        self.refresh_branches_throttled(cx, true);
+    }
+
+    pub fn schedule_auto_refresh(&self, cx: &mut Context<Self>) {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             loop {
-                executor.timer(Duration::from_secs(8)).await;
-                let should = this
-                    .update(cx, |app, _| app.settings.auto_refresh && !app.busy && !app.refreshing)
-                    .unwrap_or(false);
-                if should {
-                    let _ = this.update(cx, |app, cx| app.refresh_status(cx, true));
-                }
+                executor.timer(Duration::from_millis(200)).await;
+                let _ = this.update(cx, |app, cx| {
+                    app.pump_repo_watcher(cx);
+                    let now = Instant::now();
+                    let periodic_due = app.settings.auto_refresh
+                        && app.last_periodic_local_at.map(|t| now.duration_since(t) >= Duration::from_secs(8)).unwrap_or(true);
+                    let locked_retry_due = app.status_poll_hint
+                        && app.last_local_refresh_at.map(|t| t.elapsed() >= Duration::from_millis(1500)).unwrap_or(true);
+
+                    if periodic_due {
+                        app.last_periodic_local_at = Some(now);
+                        if app.busy || app.refreshing {
+                            app.refresh_pending = true;
+                            app.refresh_pending_scan = true;
+                        } else {
+                            app.refresh_status(cx, true);
+                        }
+                    } else if locked_retry_due {
+                        app.status_poll_hint = false;
+                        app.refresh_status(cx, true);
+                    }
+
+                    if app.busy {
+                        // App command finished? spawn_background clears busy before callbacks; if
+                        // a refresh was queued while busy, run it once we are idle.
+                        app.schedule_pending_local_refresh(cx);
+                    } else {
+                        if app.refresh_pending {
+                            app.schedule_pending_local_refresh(cx);
+                        }
+                        if app.settings.auto_refresh {
+                            app.refresh_remote_status(cx, false);
+                        }
+                    }
+                });
             }
         })
         .detach();
@@ -776,11 +1065,26 @@ impl LoreApp {
     }
 
     pub fn load_working_diff(&mut self, rel_path: String, cx: &mut Context<Self>) {
+        self.load_working_diff_with_options(rel_path, true, cx);
+    }
+
+    fn reload_selected_working_diff_silent(&mut self, cx: &mut Context<Self>) {
+        if self.selected_diff_target == None {
+            return;
+        }
+        if let Some(DiffTarget::Working(path)) = self.selected_diff_target.clone() {
+            self.load_working_diff_with_options(path, false, cx);
+        }
+    }
+
+    fn load_working_diff_with_options(&mut self, rel_path: String, show_spinner: bool, cx: &mut Context<Self>) {
         let Some(repo) = self.selected_repo_path() else { return };
         self.diff_generation += 1;
         let cur_gen = self.diff_generation;
-        self.diff_loading = true;
-        self.diff_patch.clear();
+        self.diff_loading = show_spinner;
+        if show_spinner {
+            self.diff_patch.clear();
+        }
         let backend = self.backend.clone();
         cx.spawn(async move |this, cx| {
             let patch = cx
@@ -1057,6 +1361,8 @@ impl LoreApp {
                 });
                 app.push_toast(format!("提交成功 (#{rev_num})"), true);
                 app.refresh_status(cx, true);
+                app.refresh_remote_status(cx, true);
+                app.refresh_branches_throttled(cx, true);
                 app.refresh_history(cx);
                 if and_push || app.commit_and_push {
                     // Chain push on next foreground cycle once commit finishes.
@@ -1095,6 +1401,8 @@ impl LoreApp {
                     app.console_expanded = true;
                 }
                 app.refresh_status(cx, true);
+                app.refresh_remote_status(cx, true);
+                app.refresh_branches_throttled(cx, true);
                 app.refresh_history(cx);
                 cx.notify();
             },
@@ -1132,6 +1440,8 @@ impl LoreApp {
                     app.console_expanded = true;
                 }
                 app.refresh_status(cx, true);
+                app.refresh_remote_status(cx, true);
+                app.refresh_branches_throttled(cx, true);
                 app.refresh_history(cx);
                 cx.notify();
             },

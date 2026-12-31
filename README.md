@@ -21,7 +21,8 @@
   - 顶部 `main ▾` 下拉框快速切换分支。
 - **历史记录（History）**：展示最近 80 条修订版本（编号、短哈希、提交说明、时间、HEAD 标记、分支过滤），点击任意版本查看变更文件列表与文件级 Diff，支持一键 **Sync 到此版本**、复制 Hash。
 - **终端日志与任务控制**：底部可展开/收起的日志面板实时显示执行的 `lore` 命令、进度与错误详情；长任务进行中提供“取消任务”按钮（终止后台 `lore` 子进程）。
-- **自动刷新与主题**：默认每 8 秒自动执行 `lore status --scan` 同步工作区变化（正在执行操作或已有刷新在运行时自动排队/跳过）；支持深色/浅色主题切换（点击底部状态栏右侧切换）。
+- **文件监听与本地/远端解耦刷新**：跨平台监听工作区文件变更（`notify`：Windows `ReadDirectoryChangesW` / macOS FSEvents / Linux inotify，自动忽略 `.lore`/`.git` 内部目录与 symlink/junction），防抖约 0.45 秒后用本地离线扫描 `lore status --scan --offline --no-block --check-dirty` 刷新文件列表；远端 ahead/behind 计数用独立的轻量 `lore status --revision-only --no-block`（15 秒超时，30 秒节流）后台更新，不拖慢本地文件显示；8 秒低频兜底轮询覆盖外部切分支/外部提交等纯仓库状态变化，遇锁占用（`--no-block` 退出码 55）自动保留旧状态稍后重试。
+- **主题切换**：支持深色/浅色主题切换（点击底部状态栏右侧切换）。
 
 ## Windows 版本编译
 

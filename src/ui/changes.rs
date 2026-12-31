@@ -247,7 +247,7 @@ impl LoreApp {
                                     .icon(IconName::RefreshCw)
                                     .label("刷新")
                                     .loading(self.refreshing)
-                                    .on_click(cx.listener(|this, _, _, cx| this.refresh_status(cx, true))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.manual_refresh(cx))),
                             )
                             .child(
                                 Button::new("toolbar-sync")

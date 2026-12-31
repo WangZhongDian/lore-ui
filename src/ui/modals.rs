@@ -538,7 +538,7 @@ impl LoreApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(div().text_sm().text_color(p.text).child("自动定时刷新状态（每 8 秒）"))
+                        .child(div().text_sm().text_color(p.text).child("自动同步工作区与远端状态（文件监听实时 + 每 8 秒兜底）"))
                         .child(
                             Checkbox::new("settings-autorefresh")
                                 .checked(auto_refresh)

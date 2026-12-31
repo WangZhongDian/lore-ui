@@ -99,12 +99,46 @@ impl LoreBackend {
         cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
         progress_tx: Option<&mpsc::Sender<ProgressEvent>>,
     ) -> CommandOutput {
+        self.run_with_opts(cwd, repo, offline, false, args, cancel, progress_tx)
+    }
+
+    /// Like `run`, with an explicit `--no-block` flag for lightweight background status queries.
+    pub fn run_with_opts(
+        &self,
+        cwd: Option<&Path>,
+        repo: Option<&Path>,
+        offline: bool,
+        no_block: bool,
+        args: &[String],
+        cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
+        progress_tx: Option<&mpsc::Sender<ProgressEvent>>,
+    ) -> CommandOutput {
+        self.run_with_timeout(cwd, repo, offline, no_block, args, None, cancel, progress_tx)
+    }
+
+    /// Extended runner supporting `--no-block` and an optional wall-clock timeout (seconds).
+    /// On timeout the child process is killed and `CommandOutput::cancelled` is set so background
+    /// callers can silently skip (e.g. an unreachable remote) without surfacing error toasts.
+    pub fn run_with_timeout(
+        &self,
+        cwd: Option<&Path>,
+        repo: Option<&Path>,
+        offline: bool,
+        no_block: bool,
+        args: &[String],
+        timeout: Option<std::time::Duration>,
+        cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
+        progress_tx: Option<&mpsc::Sender<ProgressEvent>>,
+    ) -> CommandOutput {
         let mut cmd = self.base_command(cwd);
         if let Some(repo_path) = repo {
             cmd.arg("--repository").arg(repo_path);
         }
         if offline {
             cmd.arg("--offline");
+        }
+        if no_block {
+            cmd.arg("--no-block");
         }
         cmd.args(args);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -197,7 +231,9 @@ impl LoreBackend {
         let local_cancel = cancel
             .cloned()
             .or_else(|| self.active_cancel.lock().ok().and_then(|g| g.clone()));
+        let started_at = std::time::Instant::now();
         let mut cancelled = false;
+        let mut timed_out = false;
         let mut reaped: Option<std::process::ExitStatus> = None;
         loop {
             match child.try_wait() {
@@ -207,6 +243,12 @@ impl LoreBackend {
                 }
                 Ok(None) => {
                     if local_cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                        cancelled = true;
+                        let _ = child.kill();
+                        break;
+                    }
+                    if timeout.is_some_and(|t| started_at.elapsed() >= t) {
+                        timed_out = true;
                         cancelled = true;
                         let _ = child.kill();
                         break;
@@ -279,7 +321,11 @@ impl LoreBackend {
             log_lines,
             stdout: stdout_str,
             stderr: stderr_str,
-            error_message,
+            error_message: if timed_out {
+                format!("命令超时（{}秒）", timeout.map(|t| t.as_secs()).unwrap_or(0))
+            } else {
+                error_message
+            },
             cancelled,
         }
     }
@@ -379,13 +425,56 @@ fn emit_progress_for_event(ev: &LoreEvent, tx: &Option<mpsc::Sender<ProgressEven
 // High-level queries
 // ---------------------------------------------------------------------------
 
-pub fn query_repo_status(backend: &LoreBackend, path: &Path, scan: bool) -> CommandOutput {
-    let args: Vec<String> = if scan {
+/// Exit code returned by Lore when `--no-block` finds the repository already in use.
+pub const LORE_NO_BLOCK_EXIT_CODE: i32 = 55;
+
+/// True when a background non-blocking query skipped because another `lore` command holds the
+/// repository lock, or timed out waiting on an unreachable remote. Callers should keep the previous
+/// UI state and retry on the next cycle instead of clearing files or showing errors.
+pub fn is_transient_status_skip(out: &CommandOutput) -> bool {
+    out.exit_code == LORE_NO_BLOCK_EXIT_CODE
+        || out.cancelled
+        || (!out.success && out.events.iter().any(|e| e.tag_name == "complete" && e.data.get("status").and_then(Value::as_i64) == Some(55)))
+}
+
+/// Local working-tree status (`--offline --no-block`): fast and never blocked on remote connectivity
+/// or another `lore` process holding the repository lock.
+pub fn query_local_status(backend: &LoreBackend, path: &Path, scan: bool) -> CommandOutput {
+    let mut args: Vec<String> = if scan {
         vec!["status".into(), "--scan".into()]
     } else {
         vec!["status".into()]
     };
-    backend.run(Some(path), Some(path), false, &args, None, None)
+    if scan {
+        args.push("--check-dirty".into());
+    }
+    backend.run_with_timeout(
+        Some(path),
+        Some(path),
+        true,
+        true,
+        &args,
+        Some(std::time::Duration::from_secs(20)),
+        None,
+        None,
+    )
+}
+
+/// Remote-only status (`status --revision-only`, online, `--no-block`): queries remote reachability and
+/// remote revision counters so ahead/behind badges can be updated independently of file scanning.
+/// Bounded by a 15s timeout so an offline/unreachable server never hangs the UI refresh loop.
+pub fn query_remote_status(backend: &LoreBackend, path: &Path) -> CommandOutput {
+    let args: Vec<String> = vec!["status".into(), "--revision-only".into()];
+    backend.run_with_timeout(
+        Some(path),
+        Some(path),
+        false,
+        true,
+        &args,
+        Some(std::time::Duration::from_secs(15)),
+        None,
+        None,
+    )
 }
 
 pub fn parse_status_output(out: &CommandOutput) -> Option<RepoStatus> {
@@ -440,7 +529,7 @@ pub fn query_branches(backend: &LoreBackend, path: &Path, remote: bool) -> Vec<B
     } else {
         vec!["branch".into(), "list".into()]
     };
-    let out = backend.run(Some(path), Some(path), !remote, &args, None, None);
+    let out = backend.run_with_opts(Some(path), Some(path), !remote, true, &args, None, None);
     let mut branches: Vec<Branch> = Vec::new();
     for ev in &out.events {
         if ev.tag_name == "branchListEntry" {

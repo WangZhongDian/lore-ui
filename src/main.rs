@@ -4,6 +4,7 @@ mod lore;
 mod model;
 mod store;
 mod ui;
+mod watch;
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::*;

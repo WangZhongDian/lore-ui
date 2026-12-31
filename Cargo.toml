@@ -1,0 +1,38 @@
+[package]
+name = "lore-gpui"
+version = "0.1.0"
+edition = "2024"
+description = "GPUI desktop client for Epic Games Lore version control"
+license = "MIT"
+
+[[bin]]
+name = "lore-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.7.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd = { version = "0.17", default-features = false }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+
+# Patch gpui-pre-windows 0.3.9 build.rs host-vs-target cfg bug so Linux cross-compilation
+# compiles the DirectX HLSL shaders instead of skipping build.rs (upstream Zed PR #67693).
+[patch.crates-io]
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }

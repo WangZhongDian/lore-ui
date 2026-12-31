@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lore Desktop (GPUI)
+Name[zh_CN]=Lore 版本控制
+Comment=GPUI desktop client for Epic Games Lore
+Exec=/home/jiuji/project/rust/lore-ui/target/release/lore-gpui
+Path=/home/jiuji/project/rust/lore-ui
+Icon=git
+Terminal=false
+Categories=Development;VersionControl;
+StartupWMClass=lore-gpui

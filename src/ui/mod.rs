@@ -217,6 +217,7 @@ pub struct LoreApp {
     pub branch_switch_after: bool,
     pub clone_use_shared_store: bool,
     pub modal_error: String,
+    pub folder_picker_open: bool,
     pub pending_toasts: Vec<(String, bool)>,
     pub inputs: Inputs,
 
@@ -335,6 +336,7 @@ impl LoreApp {
             branch_switch_after: true,
             clone_use_shared_store: true,
             modal_error: String::new(),
+            folder_picker_open: false,
             pending_toasts: Vec::new(),
             inputs: Inputs {
                 clone_url,

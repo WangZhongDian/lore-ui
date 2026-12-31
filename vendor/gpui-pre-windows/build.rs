@@ -16,7 +16,7 @@ fn compile_shaders_for_host() {
     // Reuse the same module compilation logic for cross-host builds:
     // find fxc via GPUI_FXC_PATH (works with a Wine wrapper script on Linux).
     #[cfg(all(target_os = "windows", not(debug_assertions)))]
-    compile_shaders();
+    shader_compilation::compile_shaders();
 
     #[cfg(not(all(target_os = "windows", not(debug_assertions))))]
     shader_compilation::compile_shaders_cross_host();

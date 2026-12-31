@@ -627,31 +627,64 @@ impl LoreApp {
     }
 
     pub fn browse_add_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder_picker_open {
+            return;
+        }
+        self.folder_picker_open = true;
         let current = self.inputs.add_path.read(cx).value().to_string();
-        let mut dlg = rfd::FileDialog::new().set_title("选择 Lore 仓库目录");
-        if PathBuf::from(&current).is_dir() {
-            dlg = dlg.set_directory(current);
-        }
-        if let Some(p) = dlg.pick_folder() {
-            self.inputs.add_path.update(cx, |state, cx| {
-                state.set_value(p.to_string_lossy().to_string(), window, cx);
-            });
-            cx.notify();
-        }
+        let target_input = self.inputs.add_path.clone();
+        self.spawn_folder_picker("选择 Lore 仓库目录", current, target_input, window, cx);
     }
 
     pub fn browse_clone_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder_picker_open {
+            return;
+        }
+        self.folder_picker_open = true;
         let current = self.inputs.clone_dest.read(cx).value().to_string();
-        let mut dlg = rfd::FileDialog::new().set_title("选择 Clone 保存位置");
-        if PathBuf::from(&current).is_dir() {
-            dlg = dlg.set_directory(current);
-        }
-        if let Some(p) = dlg.pick_folder() {
-            self.inputs.clone_dest.update(cx, |state, cx| {
-                state.set_value(p.to_string_lossy().to_string(), window, cx);
+        let target_input = self.inputs.clone_dest.clone();
+        self.spawn_folder_picker("选择 Clone 保存位置", current, target_input, window, cx);
+    }
+
+    fn spawn_folder_picker(
+        &mut self,
+        title: &str,
+        initial_dir: String,
+        target_input: gpui_kit::Entity<gpui_kit::component::input::InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // rfd's synchronous pick_folder() runs a native modal Win32 message loop.
+        // Running it on the GPUI UI thread blocks GPUI's own event pump while native
+        // modal messages synchronously hit GPUI's window procedures, which can panic
+        // (0x40000015 STATUS_FATAL_APP_EXIT) and crash the app.
+        // Instead, run the dialog on a background executor thread and await it
+        // without blocking the GPUI main loop.
+        let executor = cx.background_executor().clone();
+        let title = title.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = executor
+                .spawn(async move {
+                    let mut dlg = rfd::FileDialog::new().set_title(title);
+                    if PathBuf::from(&initial_dir).is_dir() {
+                        dlg = dlg.set_directory(initial_dir);
+                    }
+                    dlg.pick_folder()
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.folder_picker_open = false;
+                cx.notify();
             });
-            cx.notify();
-        }
+            if let Some(path) = picked {
+                let val = path.to_string_lossy().to_string();
+                let _ = target_input.update_in(cx, |state, win, cx| {
+                    state.set_value(val, win, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn submit_add_repo(&mut self, cx: &mut Context<Self>) {

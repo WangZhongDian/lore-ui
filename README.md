@@ -4,7 +4,7 @@
 
 ## 功能特性
 
-- **添加本地仓库**：选择已初始化 Lore（包含 `.lore` 目录）的文件夹加入管理列表，支持原生文件夹选择对话框（`xdg-portal`）或手动输入路径；选择子目录时自动向上查找 `.lore` 根目录。仓库列表持久化保存在 `~/.config/lore-gpui/state.json`。
+- **添加本地仓库**：选择已初始化 Lore（包含 `.lore` 目录）的文件夹加入管理列表，支持原生文件夹选择对话框（`xdg-portal`）或手动输入路径；选择子目录时自动向上查找 `.lore` 根目录。仓库列表持久化保存在 `~/.config/lore-ui/state.json`。
 - **Clone 远程仓库**：可视化填写 `lore://...` 地址、本地父目录、本地目录名（可留空自动推断）及 `--use-shared-store` 共享存储选项，后台执行并实时显示进度条与日志，完成后自动加入仓库列表并切换过去。
 - **更改管理（Stage / Unstage）**：
   - 点击文件行查看右侧统一 Diff 补丁（彩色高亮新增/删除行）。
@@ -26,7 +26,7 @@
 ## Windows 版本编译
 
 已内置 Windows 无黑框与图标支持：
-- `src/main.rs` 开启 `#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]`，双击 `lore-gpui.exe` 不会弹出黑色控制台窗口。
+- `src/main.rs` 开启 `#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]`，双击 `lore-ui.exe` 不会弹出黑色控制台窗口。
 - 所有调用 `lore.exe` 的地方（主命令和 `-V` 版本检测）都加上了 `CREATE_NO_WINDOW`（`0x08000000`）标志（见 `src/lore.rs` 的 `configure_child_command`），运行 `status`、`stage`、`commit`、`push` 等命令时**不会闪出命令行黑框**。
 - 图标通过 `build.rs` 编译 `assets/icon.rc` 嵌入 `.exe`（图标资源 ID 为 1，GPUI Windows 后端会自动将其用作窗口与任务栏图标，文件资源管理器中也显示该图标）。
 
@@ -36,7 +36,7 @@
 
 ```powershell
 cargo build --release
-# 输出: target\release\lore-gpui.exe
+# 输出: target\release\lore-ui.exe
 ```
 
 注意：在 Windows 上运行的目标机器需要安装 Epic Games 的 `lore.exe` 并加入 `PATH`（或在应用内“设置”里指定 `lore.exe` 的完整路径，例如 `C:\Program Files\Lore\lore.exe`）。
@@ -51,8 +51,9 @@ cargo build --release
 前置依赖：`mingw-w64`、`rustup`、`wine`，以及本机存在一份 Windows 10/11 SDK（脚本会自动在 `~/workspace`、`~/` 和 `/opt` 下搜索 `fxc.exe`）。
 
 ```bash
-bash scripts/build-windows.sh
-# 输出: target/x86_64-pc-windows-gnu/release/lore-gpui.exe (约 19 MB)
+export GPUI_FXC_PATH=/path/to/fxc.exe  # 或 fxc 的 wine wrapper
+cargo build --release --target x86_64-pc-windows-gnu
+# 输出: target/x86_64-pc-windows-gnu/release/lore-ui.exe (约 19 MB)
 ```
 
 ## 编译与运行
@@ -66,11 +67,11 @@ bash scripts/build-windows.sh
 # 构建 release 版本（已开启 strip + thin LTO，约 36 MB）
 cargo build --release
 
-# 一键构建并用 UPX(LZMA) 压缩可执行文件（压缩后约 9.6 MB，压缩二进制已实测运行正常）
-./scripts/build-release.sh
+# 可选：用 UPX(LZMA) 压缩可执行文件（压缩后约 9.6 MB）
+# upx --best --lzma target/release/lore-ui
 
 # 运行
-./target/release/lore-gpui
+./target/release/lore-ui
 
 # 开发模式直接运行
 cargo run

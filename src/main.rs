@@ -28,7 +28,7 @@ fn main() {
                     appears_transparent: false,
                     ..Default::default()
                 }),
-                app_id: Some("lore-gpui".into()),
+                app_id: Some("lore-ui".into()),
                 ..Default::default()
             };
 

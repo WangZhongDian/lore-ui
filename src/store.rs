@@ -50,8 +50,15 @@ impl StateStore {
         let dir = dirs::config_dir()
             .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
             .unwrap_or_else(|| PathBuf::from("."));
-        let folder = dir.join("lore-gpui");
+        let folder = dir.join("lore-ui");
+        let legacy_file = dir.join("lore-gpui").join("state.json");
         let file_path = folder.join("state.json");
+        if !file_path.exists() && legacy_file.exists() {
+            if let Some(parent) = file_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::copy(&legacy_file, &file_path);
+        }
         let state = fs::read_to_string(&file_path)
             .ok()
             .and_then(|s| serde_json::from_str::<PersistedState>(&s).ok())

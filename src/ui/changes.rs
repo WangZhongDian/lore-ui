@@ -73,46 +73,114 @@ impl LoreApp {
         let remote_ahead = status_ref.map(|s| s.remote_ahead).unwrap_or(0);
         let remote_available = status_ref.map(|s| s.remote_available).unwrap_or(false);
 
-        let mut branch_dropdown_items = div().flex_col().py_1();
-        for (idx, br) in self.branches.iter().enumerate() {
-            if br.is_remote {
-                continue;
+        let branch_selector: AnyElement = {
+            let mut branch_dropdown_items = div().flex_col().py_1();
+            for (idx, br) in self.branches.iter().enumerate() {
+                if br.is_remote {
+                    continue;
+                }
+                let bname = br.name.clone();
+                let is_cur = br.is_current;
+                branch_dropdown_items = branch_dropdown_items.child(
+                    div()
+                        .id(("branch-dd", idx))
+                        .px_3()
+                        .py_1p5()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .when(is_cur, |d| d.bg(p.accent_soft))
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_branch_dropdown = false;
+                            if !is_cur {
+                                this.switch_branch(&bname, false, window, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_sm()
+                                .text_color(if is_cur { p.accent } else { p.text })
+                                .child(lucide_icon("git-branch", if is_cur { p.accent } else { p.muted }, 14.))
+                                .child(br.name.clone()),
+                        )
+                        .when(is_cur, |d| {
+                            d.child(lucide_icon("check", p.accent, 13.))
+                        }),
+                );
             }
-            let bname = br.name.clone();
-            let is_cur = br.is_current;
-            branch_dropdown_items = branch_dropdown_items.child(
-                div()
-                    .id(("branch-dd", idx))
-                    .px_3()
-                    .py_1p5()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .when(is_cur, |d| d.bg(p.accent_soft))
-                    .hover(|s| s.bg(p.hover))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show_branch_dropdown = false;
-                        if !is_cur {
-                            this.switch_branch(&bname, false, window, cx);
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_sm()
-                            .text_color(if is_cur { p.accent } else { p.text })
-                            .child(lucide_icon("git-branch", if is_cur { p.accent } else { p.muted }, 14.))
-                            .child(br.name.clone()),
-                    )
-                    .when(is_cur, |d| {
-                        d.child(lucide_icon("check", p.accent, 13.))
-                    }),
-            );
-        }
+
+            let trigger = div()
+                .id("branch-selector-btn")
+                .px_2p5()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(if self.show_branch_dropdown { p.accent } else { p.border })
+                .bg(if self.show_branch_dropdown { p.hover } else { p.bg_soft })
+                .hover(|s| s.bg(p.hover))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_branch_dropdown = !this.show_branch_dropdown;
+                    cx.notify();
+                }))
+                .child(lucide_icon("git-branch", p.accent, 14.))
+                .child(div().text_sm().text_color(p.text).child(branch_name.clone()))
+                .child(icon_el(IconName::ChevronDown, p.muted, 12.));
+
+            let mut popup = gpui_kit::base::Popup::new("branch-selector-popup", trigger)
+                .anchor(Anchor::TopLeft)
+                .offset(px(4.));
+
+            if self.show_branch_dropdown {
+                popup = popup.content(
+                    div()
+                        .id("branch-dropdown-pop")
+                        .min_w(px(220.))
+                        .max_w(px(360.))
+                        .max_h(px(320.))
+                        .overflow_y_scroll()
+                        .bg(p.card)
+                        .border_1()
+                        .border_color(p.border)
+                        .rounded_md()
+                        .shadow_lg()
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            this.show_branch_dropdown = false;
+                            cx.notify();
+                        }))
+                        .child(branch_dropdown_items)
+                        .child(
+                            div()
+                                .border_t_1()
+                                .border_color(p.border_subtle)
+                                .p_1()
+                                .child(
+                                    Button::new("dd-new-branch")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Plus)
+                                        .label("新建分支…")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_branch_dropdown = false;
+                                            this.open_new_branch_modal(cx);
+                                        })),
+                                ),
+                        ),
+                );
+            }
+
+            popup.into_any_element()
+        };
 
         let top_bar = div()
             .px_5()
@@ -141,70 +209,7 @@ impl LoreApp {
                                     .text_color(p.text)
                                     .child(repo_name),
                             )
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(
-                                        div()
-                                            .id("branch-selector-btn")
-                                            .px_2p5()
-                                            .py_1()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(p.border)
-                                            .bg(p.bg_soft)
-                                            .hover(|s| s.bg(p.hover))
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.show_branch_dropdown = !this.show_branch_dropdown;
-                                                cx.notify();
-                                            }))
-                                            .child(lucide_icon("git-branch", p.accent, 14.))
-                                            .child(div().text_sm().text_color(p.text).child(branch_name.clone()))
-                                            .child(icon_el(IconName::ChevronDown, p.muted, 12.)),
-                                    )
-                                    .when(self.show_branch_dropdown, |d| {
-                                        d.child(
-                                            div()
-                                                .id("branch-dropdown-pop")
-                                                .absolute()
-                                                .top(px(34.))
-                                                .left_0()
-                                                .min_w(px(220.))
-                                                .max_h(px(320.))
-                                                .overflow_y_scroll()
-                                                .bg(p.card)
-                                                .border_1()
-                                                .border_color(p.border)
-                                                .rounded_md()
-                                                .shadow_lg()
-                                                .occlude()
-                                                .on_click(|_, _, cx| cx.stop_propagation())
-                                                .child(branch_dropdown_items)
-                                                .child(
-                                                    div()
-                                                        .border_t_1()
-                                                        .border_color(p.border_subtle)
-                                                        .p_1()
-                                                        .child(
-                                                            Button::new("dd-new-branch")
-                                                                .ghost()
-                                                                .xsmall()
-                                                                .icon(IconName::Plus)
-                                                                .label("新建分支…")
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    this.show_branch_dropdown = false;
-                                                                    this.show_branch_modal = true;
-                                                                    cx.notify();
-                                                                })),
-                                                        ),
-                                                ),
-                                        )
-                                    }),
-                            )
+                            .child(branch_selector)
                             .child(
                                 div()
                                     .px_2()

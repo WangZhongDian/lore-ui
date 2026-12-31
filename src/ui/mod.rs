@@ -1409,21 +1409,6 @@ impl Render for LoreApp {
             root = root.child(overlay);
         }
 
-        // Click outside branch dropdown closes it.
-        if self.show_branch_dropdown {
-            root = root.child(
-                div()
-                    .id("dropdown-dismiss-layer")
-                    .absolute()
-                    .inset_0()
-                    .top(px(40.))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_branch_dropdown = false;
-                        cx.notify();
-                    })),
-            );
-        }
-
         root
     }
 }

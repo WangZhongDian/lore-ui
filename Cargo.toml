@@ -1,12 +1,12 @@
 [package]
-name = "lore-gpui"
+name = "lore-ui"
 version = "0.1.0"
 edition = "2024"
 description = "GPUI desktop client for Epic Games Lore version control"
 license = "MIT"
 
 [[bin]]
-name = "lore-gpui"
+name = "lore-ui"
 path = "src/main.rs"
 
 [dependencies]

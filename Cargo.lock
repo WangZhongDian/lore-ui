@@ -3476,7 +3476,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "lore-gpui"
+name = "lore-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",

@@ -19,8 +19,8 @@ BEGIN
             VALUE "CompanyName", "Lore Desktop"
             VALUE "FileDescription", "Lore Desktop - GPUI Version Control Client"
             VALUE "FileVersion", "0.1.0"
-            VALUE "InternalName", "lore-gpui"
-            VALUE "OriginalFilename", "lore-gpui.exe"
+            VALUE "InternalName", "lore-ui"
+            VALUE "OriginalFilename", "lore-ui.exe"
             VALUE "ProductName", "Lore Desktop"
             VALUE "ProductVersion", "0.1.0"
         END
